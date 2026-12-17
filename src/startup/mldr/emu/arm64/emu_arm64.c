@@ -1301,7 +1301,21 @@ static long linux_syscall(struct darling_emu_arm64_state* state)
 				return -E2BIG;
 		}
 		how.flags = host_open_flags(how.flags);
-		return io_result(syscall(SYS_openat2, (int)x[0], path, &how, sizeof(how)));
+		long result = io_result(syscall(SYS_openat2, (int)x[0], path, &how, sizeof(how)));
+		// QUIRK: x86sim's ARM64 simulator processes pass host absolute paths to
+		// Linux syscalls while retaining the Darling prefix as dirfd. On a host
+		// with a separate data mount, RESOLVE_IN_ROOT rejects a path that the
+		// corresponding lstat resolves. Retry only after that metadata lookup
+		// succeeds, preserving the normal constrained lookup for all other paths.
+		if (result == -ENOENT && (how.resolve & RESOLVE_IN_ROOT) && path[0] == '/') {
+			struct stat st;
+			if (fstatat(AT_FDCWD, path, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+				struct open_how host = how;
+				host.resolve &= ~RESOLVE_IN_ROOT;
+				result = io_result(syscall(SYS_openat2, AT_FDCWD, path, &host, sizeof(host)));
+			}
+		}
+		return result;
 	}
 
 #endif
